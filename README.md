@@ -1,151 +1,254 @@
 # SutureBot
 
-SutureBot extends OpenVLA-OFT to perform surgical suturing tasks using the da Vinci Surgical System. This extension includes several important modifications:
+SutureBot is a robotic suturing platform built on top of the OpenPI framework. It provides specialized models and training configurations for robotic suturing tasks on the da Vinci Surgical System (dVRK).
 
-### Key Modifications
+## SutureBot Overview
 
-1. **Configuration System**:
-   - Added a comprehensive config file (`vla-scripts/config.py`) with predefined configurations for different training scenarios
-   - Easily toggle between training configurations using the `--config_name` parameter
-   - Configurations include parameters for targeting strategies, learning rates, image inputs, and more
+SutureBot extends the OpenPI base model and provides several training configurations optimized for robotic suturing:
 
-2. **Targeting Methods**:
-   - Implemented multiple targeting strategies for precise suturing:
-     - `dot`: Draws blue/green circles directly on the image to highlight entry/exit points
-     - `mask`: Creates a separate mask image with highlighted entry/exit points
-     - `heatmap`: Generates a color gradient visualization between entry and exit points
-     - `none`: No targeting visualization (default)
+- **Various targeting strategies**: 
+  - `none` - Standard model with no targeting
+  - `dot` - Simple dot-based targeting
+  - `mask` - Mask-based targeting for suture locations
+  - `heatmap` - Heatmap-based targeting for suture locations
 
-3. **DVRK Dataset Integration**:
-   - Custom `EpisodicDatasetDvrkGeneric` class for handling da Vinci surgical robot data
-   - Support for loading multi-view imagery (endoscope + wrist cameras)
-   - Automatically handles suturing-specific data with entry/exit point annotations
+### Available Configurations
 
-### Setup and Training
+The following training configurations are available in `src/openpi/training/config.py`:
 
-1. **Initial Setup**:
-   - Follow the base OpenVLA setup instructions in [SETUP.md](SETUP.md)
+- `final_suturing_lre_4_wd_0_1` - Base suturing model without targeting (3 input imgs)
+- `final_suturing_lre_4_wd_0_1_dot` - Suturing model with dot-based targeting (3 input imgs)
+- `final_suturing_lre_4_wd_0_1_mask` - Suturing model with mask-based targeting (4 input imgs)
+- `final_suturing_lre_4_wd_0_1_heatmap` - Suturing model with heatmap-based targeting (4 input imgs)
 
-2. **Preprocess Suturing Data**:
-    - Place the [process_data.py](./process_data.py) file in the directory containing your suturing data. Running this script will result in a new directory called `processed_suturing_data_zipped`. This is the directory where you should point the dataloaders to.
+All configurations are based on the PI0 model architecture and are fine-tuned from the OpenPI base model with the following hyperparameters:
+- Learning rate: 1e-4
+- Weight decay: 0.1
+- Training steps: 10,000
 
-3. **Computing Normalization Statistics**:
-   - Before training, calculate action normalization statistics by running:
-     ```
-     python prismatic/vla/datasets/dvrk_dataset.py
-     ```
-   - This will generate statistics for proper action normalization
-   - Copy the resulting stats into the `assets` directory (follow output instructions)
+## Getting Started with SutureBot
 
-4. **Configuring Training**:
-   - Modify configurations in `vla-scripts/config.py` based on your GPU resources
-   - Adjust learning rate, batch size, and targeting strategy as needed
-   - Select an appropriate predefined configuration or create a new one
+### Setup
+Follow the OpenPI installation instructions below. SutureBot uses the same infrastructure and environment as OpenPI.
 
-5. **Starting Training**:
-   - Launch training using the following command:
-     ```
-     torchrun --standalone --nnodes 1 --nproc-per-node 8 vla-scripts/finetune.py --config_name suturing_final_datasets_lr_5e5_heatmap
-     ```
-   - Adjust `--nproc-per-node` based on available GPUs
-   - Replace `suturing_final_datasets_lr_5e5_heatmap` with your chosen configuration
+### Training a Model
 
-**Note**: The dataset requires computing normalization statistics before training. This ensures proper scaling of action values for optimal learning.
+1. **Step 1: Process Data**
+   First, you need to place the [process_data.py](./process_data.py) script in the directory containing your suturing data. Once ran, this will create a new directory called `processed_suturing_data_zipped`. This is the directory your should use for your training data path in [config.py](./src/openpi/training/config.py)
 
-# Fine-Tuning Vision-Language-Action Models: Optimizing Speed and Success
+1. **Step 2: Update Configuration**
+   Before training, you need to modify the configurations in `src/openpi/training/config.py` to point to your data directories:
+   ```python
+   train_dataset_dirs=[
+       "/path/to/your/training/data",
+   ],
+   eval_dataset_dirs=[
+       "/path/to/your/evaluation/data",
+   ],
+   ```
 
-**Project website: https://openvla-oft.github.io/**
+2. **Step 3: Compute Normalization Statistics**
+   Before training, you must compute normalization statistics for your dataset:
+   ```bash
+   uv run scripts/compute_norm_stats.py --config-name your_config_name
+   ```
 
-**Paper: https://arxiv.org/abs/2502.19645**
+3. **Hardware Considerations**
+   Adjust the following parameters based on your GPU resources:
+   - `batch_size`: Reduce for smaller GPUs
+   - `weight_decay`: May need adjustment based on batch size
+   - `learning_rate`: May need adjustment based on batch size
+   - `fsdp_devices`: Set to the number of GPUs you want to distribute the model across
 
-**Summary video: https://youtu.be/T3Zkkr_NTSA**
+4. **Step 4: Training**
+   Launch training with:
+   ```bash
+   XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py your_config_name --exp-name=your_experiment_name
+   ```
 
-## System Requirements
+For use with the Pi0's original LeRobot dataloader, please see [convert_zarr_data_to_lerobot.py](./examples/suturing/convert_zarr_data_to_lerobot.py)
 
-Inference:
-* 1 GPU with ~16 GB VRAM for LIBERO sim benchmark tasks
-* 1 GPU with ~18 GB VRAM for ALOHA robot tasks
+# OpenPI
 
-Training:
-* Between 1-8 GPUs with 27-80 GB, depending on the desired training setup (with default bfloat16 data type). See [this FAQ on our project website](https://openvla-oft.github.io/#train-compute) for details.
+openpi holds open-source models and packages for robotics, published by the [Physical Intelligence team](https://www.physicalintelligence.company/).
 
-## Quick Start
+Currently, this repo contains two types of models:
+- the [π₀ model](https://www.physicalintelligence.company/blog/pi0), a flow-based diffusion vision-language-action model (VLA)
+- the [π₀-FAST model](https://www.physicalintelligence.company/research/fast), an autoregressive VLA, based on the FAST action tokenizer.
 
-First, set up a conda environment (see instructions in [SETUP.md](SETUP.md)).
+For both models, we provide _base model_ checkpoints, pre-trained on 10k+ hours of robot data, and examples for using them out of the box or fine-tuning them to your own datasets.
 
-Then, run the Python script below to download a pretrained OpenVLA-OFT checkpoint and run inference to generate an action chunk:
+This is an experiment: $\pi_0$ was developed for our own robots, which differ from the widely used platforms such as [ALOHA](https://tonyzhaozh.github.io/aloha/) and [DROID](https://droid-dataset.github.io/), and though we are optimistic that researchers and practitioners will be able to run creative new experiments adapting $\pi_0$ to their own platforms, we do not expect every such attempt to be successful. All this is to say: $\pi_0$ may or may not work for you, but you are welcome to try it and see!
 
-```python
-import pickle
-from experiments.robot.libero.run_libero_eval import GenerateConfig
-from experiments.robot.openvla_utils import get_action_head, get_processor, get_proprio_projector, get_vla, get_vla_action
-from prismatic.vla.constants import NUM_ACTIONS_CHUNK, PROPRIO_DIM
 
-# Instantiate config (see class GenerateConfig in experiments/robot/libero/run_libero_eval.py for definitions)
-cfg = GenerateConfig(
-    pretrained_checkpoint = "moojink/openvla-7b-oft-finetuned-libero-spatial",
-    use_l1_regression = True,
-    use_diffusion = False,
-    use_film = False,
-    num_images_in_input = 2,
-    use_proprio = True,
-    load_in_8bit = False,
-    load_in_4bit = False,
-    center_crop = True,
-    num_open_loop_steps = NUM_ACTIONS_CHUNK,
-    unnorm_key = "libero_spatial_no_noops",
-)
+## Requirements
 
-# Load OpenVLA-OFT policy and inputs processor
-vla = get_vla(cfg)
-processor = get_processor(cfg)
+To run the models in this repository, you will need an NVIDIA GPU with at least the following specifications. These estimations assume a single GPU, but you can also use multiple GPUs with model parallelism to reduce per-GPU memory requirements by configuring `fsdp_devices` in the training config. Please also note that the current training script does not yet support multi-node training.
 
-# Load MLP action head to generate continuous actions (via L1 regression)
-action_head = get_action_head(cfg, llm_dim=vla.llm_dim)
+| Mode               | Memory Required | Example GPU        |
+| ------------------ | --------------- | ------------------ |
+| Inference          | > 8 GB          | RTX 4090           |
+| Fine-Tuning (LoRA) | > 22.5 GB       | RTX 4090           |
+| Fine-Tuning (Full) | > 70 GB         | A100 (80GB) / H100 |
 
-# Load proprio projector to map proprio to language embedding space
-proprio_projector = get_proprio_projector(cfg, llm_dim=vla.llm_dim, proprio_dim=PROPRIO_DIM)
-
-# Load sample observation:
-#   observation (dict): {
-#     "full_image": primary third-person image,
-#     "wrist_image": wrist-mounted camera image,
-#     "state": robot proprioceptive state,
-#     "task_description": task description,
-#   }
-with open("experiments/robot/libero/sample_libero_spatial_observation.pkl", "rb") as file:
-    observation = pickle.load(file)
-
-# Generate robot action chunk (sequence of future actions)
-actions = get_vla_action(cfg, vla, processor, observation, observation["task_description"], action_head, proprio_projector)
-print("Generated action chunk:")
-for act in actions:
-    print(act)
-```
+The repo has been tested with Ubuntu 22.04, we do not currently support other operating systems.
 
 ## Installation
 
-See [SETUP.md](SETUP.md) for instructions on setting up the conda environment.
+When cloning this repo, make sure to update submodules:
 
-## Training and Evaluation
+```bash
+git clone --recurse-submodules git@github.com:Physical-Intelligence/openpi.git
 
-See [LIBERO.md](LIBERO.md) for fine-tuning/evaluating on LIBERO simulation benchmark task suites.
-
-See [ALOHA.md](ALOHA.md) for fine-tuning/evaluating on real-world ALOHA robot tasks.
-
-## Support
-
-If you run into any issues, please open a new GitHub issue. If you do not receive a response within 2 business days, please email Moo Jin Kim (moojink@cs.stanford.edu) to bring the issue to his attention.
-
-## Citation
-
-If you use our code in your work, please cite [our paper](https://arxiv.org/abs/2502.19645):
-
-```bibtex
-@article{kim2025fine,
-  title={Fine-Tuning Vision-Language-Action Models: Optimizing Speed and Success},
-  author={Kim, Moo Jin and Finn, Chelsea and Liang, Percy},
-  journal={arXiv preprint arXiv:2502.19645},
-  year={2025}
-}
+# Or if you already cloned the repo:
+git submodule update --init --recursive
 ```
+
+We use [uv](https://docs.astral.sh/uv/) to manage Python dependencies. See the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/) to set it up. Once uv is installed, run the following to set up the environment:
+
+```bash
+GIT_LFS_SKIP_SMUDGE=1 uv sync
+```
+
+NOTE: `GIT_LFS_SKIP_SMUDGE=1` is needed to pull LeRobot as a dependency.
+
+**Docker**: As an alternative to uv installation, we provide instructions for installing openpi using Docker. If you encounter issues with your system setup, consider using Docker to simplify installation. See [Docker Setup](docs/docker.md) for more details.
+
+
+
+
+## Model Checkpoints
+
+### Base Models
+We provide multiple base VLA model checkpoints. These checkpoints have been pre-trained on 10k+ hours of robot data, and can be used for fine-tuning.
+
+| Model        | Use Case    | Description                                                                                                 | Checkpoint Path                                |
+| ------------ | ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| $\pi_0$      | Fine-Tuning | Base diffusion [π₀ model](https://www.physicalintelligence.company/blog/pi0) for fine-tuning                | `s3://openpi-assets/checkpoints/pi0_base`      |
+| $\pi_0$-FAST | Fine-Tuning | Base autoregressive [π₀-FAST model](https://www.physicalintelligence.company/research/fast) for fine-tuning | `s3://openpi-assets/checkpoints/pi0_fast_base` |
+
+### Fine-Tuned Models
+We also provide "expert" checkpoints for various robot platforms and tasks. These models are fine-tuned from the base models above and intended to run directly on the target robot. These may or may not work on your particular robot. Since these checkpoints were fine-tuned on relatively small datasets collected with more widely available robots, such as ALOHA and the DROID Franka setup, they might not generalize to your particular setup, though we found some of these, especially the DROID checkpoint, to generalize quite broadly in practice.
+
+| Model                    | Use Case  | Description                                                                                                                                                                                              | Checkpoint Path                                       |
+| ------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| $\pi_0$-FAST-DROID       | Inference | $\pi_0$-FAST model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/), can perform a wide range of simple table-top manipulation tasks 0-shot in new scenes on the DROID robot platform | `s3://openpi-assets/checkpoints/pi0_fast_droid`       |
+| $\pi_0$-DROID            | Fine-Tuning | $\pi_0$ model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/), faster inference than $\pi_0$-FAST-DROID, but may not follow language commands as well | `s3://openpi-assets/checkpoints/pi0_droid` |
+| $\pi_0$-ALOHA-towel      | Inference | $\pi_0$ model fine-tuned on internal ALOHA data, can fold diverse towels 0-shot on [ALOHA](https://tonyzhaozh.github.io/aloha/) robot platforms                                                          | `s3://openpi-assets/checkpoints/pi0_aloha_towel`      |
+| $\pi_0$-ALOHA-tupperware | Inference | $\pi_0$ model fine-tuned on internal ALOHA data, can unpack food from a tupperware container                                                                                                             | `s3://openpi-assets/checkpoints/pi0_aloha_tupperware` |
+| $\pi_0$-ALOHA-pen-uncap  | Inference | $\pi_0$ model fine-tuned on [public ALOHA data](XXX), can uncap a pen                                                                                                                                    | `s3://openpi-assets/checkpoints/pi0_aloha_pen_uncap`  |
+
+
+By default, checkpoints are automatically downloaded from `s3://openpi-assets` and are cached in `~/.cache/openpi` when needed. You can overwrite the download path by setting the `OPENPI_DATA_HOME` environment variable.
+
+
+
+
+## Running Inference for a Pre-Trained Model
+
+Our pre-trained model checkpoints can be run with a few lines of code (here our $\pi_0$-FAST-DROID model):
+```python
+from openpi.training import config
+from openpi.policies import policy_config
+from openpi.shared import download
+
+config = config.get_config("pi0_fast_droid")
+checkpoint_dir = download.maybe_download("s3://openpi-assets/checkpoints/pi0_fast_droid")
+
+# Create a trained policy.
+policy = policy_config.create_trained_policy(config, checkpoint_dir)
+
+# Run inference on a dummy example.
+example = {
+    "observation/exterior_image_1_left": ...,
+    "observation/wrist_image_left": ...,
+    ...
+    "prompt": "pick up the fork"
+}
+action_chunk = policy.infer(example)["actions"]
+```
+You can also test this out in the [example notebook](examples/inference.ipynb).
+
+We provide detailed step-by-step examples for running inference of our pre-trained checkpoints on [DROID](examples/droid/README.md) and [ALOHA](examples/aloha_real/README.md) robots.
+
+**Remote Inference**: We provide [examples and code](docs/remote_inference.md) for running inference of our models **remotely**: the model can run on a different server and stream actions to the robot via a websocket connection. This makes it easy to use more powerful GPUs off-robot and keep robot and policy environments separate.
+
+**Test inference without a robot**: We provide a [script](examples/simple_client/README.md) for testing inference without a robot. This script will generate a random observation and run inference with the model. See [here](examples/simple_client/README.md) for more details.
+
+
+
+
+
+## Fine-Tuning Base Models on Your Own Data
+
+We will fine-tune the $\pi_0$-FAST model on the [Libero dataset](https://libero-project.github.io/datasets) as a running example for how to fine-tune a base model on your own data. We will explain three steps:
+1. Convert your data to a LeRobot dataset (which we use for training)
+2. Defining training configs and running training
+3. Spinning up a policy server and running inference
+
+### 1. Convert your data to a LeRobot dataset
+
+We provide a minimal example script for converting Libero data to a LeRobot dataset in [`examples/libero/convert_libero_data_to_lerobot.py`](examples/libero/convert_libero_data_to_lerobot.py). You can easily modify it to convert your own data! You can download the raw Libero dataset from [here](https://huggingface.co/datasets/openvla/modified_libero_rlds), and run the script with:
+
+```bash
+uv run examples/libero/convert_libero_data_to_lerobot.py --data_dir /path/to/your/libero/data
+```
+
+### 2. Defining training configs and running training
+
+To fine-tune a base model on your own data, you need to define configs for data processing and training. We provide example configs with detailed comments for Libero below, which you can modify for your own dataset:
+
+- [`LiberoInputs` and `LiberoOutputs`](src/openpi/policies/libero_policy.py): Defines the data mapping from the Libero environment to the model and vice versa. Will be used for both, training and inference.
+- [`LeRobotLiberoDataConfig`](src/openpi/training/config.py): Defines how to process raw Libero data from LeRobot dataset for training.
+- [`TrainConfig`](src/openpi/training/config.py): Defines fine-tuning hyperparameters, data config, and weight loader.
+
+We provide example fine-tuning configs for both, [π₀](src/openpi/training/config.py) and [π₀-FAST](src/openpi/training/config.py) on Libero data.
+
+Before we can run training, we need to compute the normalization statistics for the training data. Run the script below with the name of your training config:
+
+```bash
+uv run scripts/compute_norm_stats.py --config-name pi0_fast_libero
+```
+
+Now we can kick off training with the following command (the `--overwrite` flag is used to overwrite existing checkpoints if you rerun fine-tuning with the same config):
+
+```bash
+XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py pi0_fast_libero --exp-name=my_experiment --overwrite
+```
+
+The command will log training progress to the console and save checkpoints to the `checkpoints` directory. You can also monitor training progress on the Weights & Biases dashboard. For maximally using the GPU memory, set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training -- this enables JAX to use up to 90% of the GPU memory (vs. the default of 75%).
+
+### 3. Spinning up a policy server and running inference
+
+Once training is complete, we can run inference by spinning up a policy server and then querying it from a Libero evaluation script. Launching a model server is easy (we use the checkpoint for iteration 20,000 for this example, modify as needed):
+
+```bash
+uv run scripts/serve_policy.py policy:checkpoint --policy.config=pi0_fast_libero --policy.dir=checkpoints/pi0_fast_libero/my_experiment/20000
+```
+
+This will spin up a server that listens on port 8000 and waits for observations to be sent to it. We can then run the Libero evaluation script to query the server. For instructions how to install Libero and run the evaluation script, see the [Libero README](examples/libero/README.md).
+
+
+### More Examples
+
+We provide more examples for how to fine-tune and run inference with our models on the ALOHA platform in the following READMEs:
+- [ALOHA Simulator](examples/aloha_sim)
+- [ALOHA Real](examples/aloha_real)
+
+
+
+## Troubleshooting
+
+We will collect common issues and their solutions here. If you encounter an issue, please check here first. If you can't find a solution, please file an issue on the repo (see [here](CONTRIBUTING.md) for guidelines).
+
+| Issue                                     | Resolution                                                                                                                                                                                   |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uv sync` fails with dependency conflicts | Try removing the virtual environment directory (`rm -rf .venv`) and running `uv sync` again. If issues persist, check that you have the latest version of `uv` installed (`uv self update`). |
+| Training runs out of GPU memory           | Make sure you set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training to allow JAX to use more GPU memory. You can also try reducing the batch size in your training config.        |
+| Policy server connection errors           | Check that the server is running and listening on the expected port. Verify network connectivity and firewall settings between client and server.                                            |
+| Missing norm stats error when training    | Run `scripts/compute_norm_stats.py` with your config name before starting training.                                                                                                          |
+| Dataset download fails                    | Check your internet connection. If using `local_files_only=True`, verify the dataset exists locally. For HuggingFace datasets, ensure you're logged in (`huggingface-cli login`).            |
+| CUDA/GPU errors                           | Verify NVIDIA drivers and CUDA toolkit are installed correctly. For Docker, ensure nvidia-container-toolkit is installed. Check GPU compatibility.                                           |
+| Import errors when running examples       | Make sure you've installed all dependencies with `uv sync` and activated the virtual environment. Some examples may have additional requirements listed in their READMEs.                    |
+| Action dimensions mismatch                | Verify your data processing transforms match the expected input/output dimensions of your robot. Check the action space definitions in your policy classes.                                  |
+
