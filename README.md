@@ -1,254 +1,359 @@
 # SutureBot
 
-SutureBot is a robotic suturing platform built on top of the OpenPI framework. It provides specialized models and training configurations for robotic suturing tasks on the da Vinci Surgical System (dVRK).
+## Reproducing the SutureBot Suturing Task
 
-## SutureBot Overview
+This project fine-tunes the GR00T N1 model for robotic suturing using the da Vinci Research Kit (dVRK). Follow these steps to reproduce our results:
 
-SutureBot extends the OpenPI base model and provides several training configurations optimized for robotic suturing:
+### 1. Data Processing
 
-- **Various targeting strategies**: 
-  - `none` - Standard model with no targeting
-  - `dot` - Simple dot-based targeting
-  - `mask` - Mask-based targeting for suture locations
-  - `heatmap` - Heatmap-based targeting for suture locations
-
-### Available Configurations
-
-The following training configurations are available in `src/openpi/training/config.py`:
-
-- `final_suturing_lre_4_wd_0_1` - Base suturing model without targeting (3 input imgs)
-- `final_suturing_lre_4_wd_0_1_dot` - Suturing model with dot-based targeting (3 input imgs)
-- `final_suturing_lre_4_wd_0_1_mask` - Suturing model with mask-based targeting (4 input imgs)
-- `final_suturing_lre_4_wd_0_1_heatmap` - Suturing model with heatmap-based targeting (4 input imgs)
-
-All configurations are based on the PI0 model architecture and are fine-tuned from the OpenPI base model with the following hyperparameters:
-- Learning rate: 1e-4
-- Weight decay: 0.1
-- Training steps: 10,000
-
-## Getting Started with SutureBot
-
-### Setup
-Follow the OpenPI installation instructions below. SutureBot uses the same infrastructure and environment as OpenPI.
-
-### Training a Model
-
-1. **Step 1: Process Data**
-   First, you need to place the [process_data.py](./process_data.py) script in the directory containing your suturing data. Once ran, this will create a new directory called `processed_suturing_data_zipped`. This is the directory your should use for your training data path in [config.py](./src/openpi/training/config.py)
-
-1. **Step 2: Update Configuration**
-   Before training, you need to modify the configurations in `src/openpi/training/config.py` to point to your data directories:
-   ```python
-   train_dataset_dirs=[
-       "/path/to/your/training/data",
-   ],
-   eval_dataset_dirs=[
-       "/path/to/your/evaluation/data",
-   ],
-   ```
-
-2. **Step 3: Compute Normalization Statistics**
-   Before training, you must compute normalization statistics for your dataset:
-   ```bash
-   uv run scripts/compute_norm_stats.py --config-name your_config_name
-   ```
-
-3. **Hardware Considerations**
-   Adjust the following parameters based on your GPU resources:
-   - `batch_size`: Reduce for smaller GPUs
-   - `weight_decay`: May need adjustment based on batch size
-   - `learning_rate`: May need adjustment based on batch size
-   - `fsdp_devices`: Set to the number of GPUs you want to distribute the model across
-
-4. **Step 4: Training**
-   Launch training with:
-   ```bash
-   XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py your_config_name --exp-name=your_experiment_name
-   ```
-
-For use with the Pi0's original LeRobot dataloader, please see [convert_zarr_data_to_lerobot.py](./examples/suturing/convert_zarr_data_to_lerobot.py)
-
-# OpenPI
-
-openpi holds open-source models and packages for robotics, published by the [Physical Intelligence team](https://www.physicalintelligence.company/).
-
-Currently, this repo contains two types of models:
-- the [π₀ model](https://www.physicalintelligence.company/blog/pi0), a flow-based diffusion vision-language-action model (VLA)
-- the [π₀-FAST model](https://www.physicalintelligence.company/research/fast), an autoregressive VLA, based on the FAST action tokenizer.
-
-For both models, we provide _base model_ checkpoints, pre-trained on 10k+ hours of robot data, and examples for using them out of the box or fine-tuning them to your own datasets.
-
-This is an experiment: $\pi_0$ was developed for our own robots, which differ from the widely used platforms such as [ALOHA](https://tonyzhaozh.github.io/aloha/) and [DROID](https://droid-dataset.github.io/), and though we are optimistic that researchers and practitioners will be able to run creative new experiments adapting $\pi_0$ to their own platforms, we do not expect every such attempt to be successful. All this is to say: $\pi_0$ may or may not work for you, but you are welcome to try it and see!
-
-
-## Requirements
-
-To run the models in this repository, you will need an NVIDIA GPU with at least the following specifications. These estimations assume a single GPU, but you can also use multiple GPUs with model parallelism to reduce per-GPU memory requirements by configuring `fsdp_devices` in the training config. Please also note that the current training script does not yet support multi-node training.
-
-| Mode               | Memory Required | Example GPU        |
-| ------------------ | --------------- | ------------------ |
-| Inference          | > 8 GB          | RTX 4090           |
-| Fine-Tuning (LoRA) | > 22.5 GB       | RTX 4090           |
-| Fine-Tuning (Full) | > 70 GB         | A100 (80GB) / H100 |
-
-The repo has been tested with Ubuntu 22.04, we do not currently support other operating systems.
-
-## Installation
-
-When cloning this repo, make sure to update submodules:
+First, place the `process_data.py` script in your raw suturing data directory and run it to convert the data into the required format:
 
 ```bash
-git clone --recurse-submodules git@github.com:Physical-Intelligence/openpi.git
-
-# Or if you already cloned the repo:
-git submodule update --init --recursive
+python process_data.py
 ```
 
-We use [uv](https://docs.astral.sh/uv/) to manage Python dependencies. See the [uv installation instructions](https://docs.astral.sh/uv/getting-started/installation/) to set it up. Once uv is installed, run the following to set up the environment:
+This creates a directory called `processed_suturing_data_zipped` containing your processed data in zarr format compatible with our custom DVRK dataset loader.
+
+### 2. Calculate Normalization Statistics
+
+The model requires normalized action data. Calculate the dataset statistics using:
 
 ```bash
-GIT_LFS_SKIP_SMUDGE=1 uv sync
+# Change path as needed to your processed data
+python -c "from gr00t.data.dvrk_dataset import EpisodicDatasetDvrkGeneric, calculate_dataset_statistics
+from gr00t.data.embodiment_tags import EmbodimentTag
+dataset = EpisodicDatasetDvrkGeneric(
+    robot_base_dir_list=['./processed_suturing_data_zipped'],
+    action_horizon=16,
+    downsample_factor=2,
+    embodiment_tag=EmbodimentTag.NEW_EMBODIMENT
+)
+calculate_dataset_statistics(dataset, 'dvrk_statistics.json', num_workers=16)"
 ```
 
-NOTE: `GIT_LFS_SKIP_SMUDGE=1` is needed to pull LeRobot as a dependency.
+Important: We downsample the data from 30Hz to 15Hz (downsample_factor=2), allowing the action horizon of 16 to cover more time and improve signal-to-noise ratio during training.
 
-**Docker**: As an alternative to uv installation, we provide instructions for installing openpi using Docker. If you encounter issues with your system setup, consider using Docker to simplify installation. See [Docker Setup](docs/docker.md) for more details.
+### 3. Update Normalization Values
+
+Copy the generated statistics from `dvrk_statistics.json` and update the `dataset_statistics` dictionary at the top of `gr00t/data/dvrk_dataset.py`.
+
+### 4. Fine-tune the Model
+
+Run the fine-tuning script with appropriate hyperparameters:
+
+```bash
+python scripts/gr00t_finetune.py \
+    --train-dataset-path ./processed_suturing_data_zipped \
+    --eval-dataset-path ./processed_suturing_data_zipped \
+    --num-gpus 8 \
+    --output-dir ./checkpoints/suturing_model \
+    --max-steps 10000 \
+    --batch-size 32 \
+    --data-config dvrk \
+    --video-backend torchvision_av \
+    --learning-rate 5e-5 \
+    --weight-decay 0.1
+```
+
+Adjust the batch size, number of GPUs, and other hyperparameters based on your available hardware. For reference, we used 8 A100 GPUs for our training.
+
+### 5. Evaluate Results
+
+After training, evaluate your model using the evaluation script:
+
+```bash
+python scripts/inference_service.py --server \
+    --model_path ./checkpoints/suturing_model \
+    --embodiment_tag new_embodiment
+
+# In another terminal
+python scripts/eval_policy.py --plot \
+    --dataset_path ./processed_suturing_data_zipped \
+    --embodiment_tag new_embodiment
+```
+
+## Implementation Details
+
+- **Custom Dataset Loader**: We implemented a specialized DVRK dataset loader (`EpisodicDatasetDvrkGeneric`) to handle our suturing data format.
+- **Downsampling**: Action data is downsampled from 30Hz to 15Hz to expand temporal coverage.
+- **Multi-View Training**: The model uses three camera views: main endoscope view and two wrist-mounted cameras.
+
+<div align="center">
+</div>
+
+<div align="center">
 
 
+  <img src="media/header_compress.png" width="800" alt="NVIDIA Isaac GR00T N1 Header">
+  
+  <!-- --- -->
+  
+  <p style="font-size: 1.2em;">
+    <a href="https://developer.nvidia.com/isaac/gr00t"><strong>Website</strong></a> | 
+    <a href="https://huggingface.co/nvidia/GR00T-N1-2B"><strong>Model</strong></a> |
+    <a href="https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-GR00T-X-Embodiment-Sim"><strong>Dataset</strong></a> |
+    <a href="https://arxiv.org/abs/2503.14734"><strong>Paper</strong></a>
+  </p>
+</div>
+
+[![CI](https://github.com/NVIDIA/Isaac-GR00T/actions/workflows/main.yml/badge.svg)](https://github.com/NVIDIA/Isaac-GR00T/actions/workflows/main.yml)
+[![Code style: black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
+[![Imports: isort](https://img.shields.io/badge/%20imports-isort-%231674b1?style=flat&labelColor=ef8336)](https://pycqa.github.io/isort/)
+[![GitHub star chart](https://img.shields.io/github/stars/NVIDIA/Isaac-GR00T?style=flat-square)](https://star-history.com/#NVIDIA/Isaac-GR00T)
+[![Open Issues](https://img.shields.io/github/issues-raw/NVIDIA/Isaac-GR00T?style=flat-square)](https://github.com/NVIDIA/Isaac-GR00T/issues)
+
+## NVIDIA Isaac GR00T N1
+
+<div align="center">
+<img src="media/robot-demo.gif" width="800" alt="NVIDIA Isaac GR00T N1 Header">
+</div>
 
 
-## Model Checkpoints
+NVIDIA Isaac GR00T N1 is the world's first open foundation model for generalized humanoid robot reasoning and skills. This cross-embodiment model takes multimodal input, including language and images, to perform manipulation tasks in diverse environments.
 
-### Base Models
-We provide multiple base VLA model checkpoints. These checkpoints have been pre-trained on 10k+ hours of robot data, and can be used for fine-tuning.
+GR00T N1 is trained on an expansive humanoid dataset, consisting of real captured data, synthetic data generated using the components of NVIDIA Isaac GR00T Blueprint ([examples of neural-generated trajectories](./media/videos)), and internet-scale video data. It is adaptable through post-training for specific embodiments, tasks and environments.
 
-| Model        | Use Case    | Description                                                                                                 | Checkpoint Path                                |
-| ------------ | ----------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| $\pi_0$      | Fine-Tuning | Base diffusion [π₀ model](https://www.physicalintelligence.company/blog/pi0) for fine-tuning                | `s3://openpi-assets/checkpoints/pi0_base`      |
-| $\pi_0$-FAST | Fine-Tuning | Base autoregressive [π₀-FAST model](https://www.physicalintelligence.company/research/fast) for fine-tuning | `s3://openpi-assets/checkpoints/pi0_fast_base` |
+<div align="center">
+<img src="media/real-data.gif" height="150" alt="real-robot-data">
+<img src="media/sim-data.gif" height="150" alt="sim-robot-data">
+</div>
 
-### Fine-Tuned Models
-We also provide "expert" checkpoints for various robot platforms and tasks. These models are fine-tuned from the base models above and intended to run directly on the target robot. These may or may not work on your particular robot. Since these checkpoints were fine-tuned on relatively small datasets collected with more widely available robots, such as ALOHA and the DROID Franka setup, they might not generalize to your particular setup, though we found some of these, especially the DROID checkpoint, to generalize quite broadly in practice.
+The neural network architecture of GR00T N1 is a combination of vision-language foundation model and diffusion transformer head that denoises continuous actions. Here is a schematic diagram of the architecture:
 
-| Model                    | Use Case  | Description                                                                                                                                                                                              | Checkpoint Path                                       |
-| ------------------------ | --------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
-| $\pi_0$-FAST-DROID       | Inference | $\pi_0$-FAST model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/), can perform a wide range of simple table-top manipulation tasks 0-shot in new scenes on the DROID robot platform | `s3://openpi-assets/checkpoints/pi0_fast_droid`       |
-| $\pi_0$-DROID            | Fine-Tuning | $\pi_0$ model fine-tuned on the [DROID dataset](https://droid-dataset.github.io/), faster inference than $\pi_0$-FAST-DROID, but may not follow language commands as well | `s3://openpi-assets/checkpoints/pi0_droid` |
-| $\pi_0$-ALOHA-towel      | Inference | $\pi_0$ model fine-tuned on internal ALOHA data, can fold diverse towels 0-shot on [ALOHA](https://tonyzhaozh.github.io/aloha/) robot platforms                                                          | `s3://openpi-assets/checkpoints/pi0_aloha_towel`      |
-| $\pi_0$-ALOHA-tupperware | Inference | $\pi_0$ model fine-tuned on internal ALOHA data, can unpack food from a tupperware container                                                                                                             | `s3://openpi-assets/checkpoints/pi0_aloha_tupperware` |
-| $\pi_0$-ALOHA-pen-uncap  | Inference | $\pi_0$ model fine-tuned on [public ALOHA data](XXX), can uncap a pen                                                                                                                                    | `s3://openpi-assets/checkpoints/pi0_aloha_pen_uncap`  |
+<div align="center">
+<img src="media/model-architecture.png" width="800" alt="model-architecture">
+</div>
+
+Here is the general procedure to use GR00T N1:
+
+1. Assuming the user has already collected a dataset of robot demonstrations in the form of (video, state, action) triplets. 
+2. User will first convert the demonstration data into the LeRobot compatible data schema (more info in [`getting_started/LeRobot_compatible_data_schema.md`](getting_started/LeRobot_compatible_data_schema.md)), which is compatible with the upstream [Huggingface LeRobot](https://github.com/huggingface/lerobot).
+3. Our repo provides examples to configure different configurations for training with different robot embodiments.
+4. Our repo provides convenient scripts to finetune the pre-trained GR00T N1 model on user's data, and run inference.
+5. User will connect the `Gr00tPolicy` to the robot controller to execute actions on their target hardware.
+
+## Target Audience
+
+GR00T N1 is intended for researchers and professionals in humanoid robotics. This repository provides tools to:
+
+- Leverage a pre-trained foundation model for robot control
+- Fine-tune on small, custom datasets
+- Adapt the model to specific robotics tasks with minimal data
+- Deploy the model for inference
+
+The focus is on enabling customization of robot behaviors through finetuning.
+
+## Prerequisites
+- We have tested the code on Ubuntu 20.04 and 22.04, GPU: H100, L40, RTX 4090 and A6000 for finetuning and Python==3.10, CUDA version 12.4.
+- For inference, we have tested on Ubuntu 20.04 and 22.04, GPU: RTX 4090 and A6000
+- If you haven't installed CUDA 12.4, please follow the instructions [here](https://docs.nvidia.com/cuda/cuda-installation-guide-linux/) to install it.
+- Please make sure you have the following dependencies installed in your system: `ffmpeg`, `libsm6`, `libxext6`
+
+## Installation Guide
+
+Clone the repo:
+
+```sh
+git clone https://github.com/NVIDIA/Isaac-GR00T
+cd Isaac-GR00T
+```
+
+Create a new conda environment and install the dependencies. We recommend Python 3.10:
+
+> Note that, please make sure your CUDA version is 12.4. Otherwise, you may have a hard time with properly configuring flash-attn module.
+
+```sh
+conda create -n gr00t python=3.10
+conda activate gr00t
+pip install --upgrade setuptools
+pip install -e .
+pip install --no-build-isolation flash-attn==2.7.1.post4 
+```
 
 
-By default, checkpoints are automatically downloaded from `s3://openpi-assets` and are cached in `~/.cache/openpi` when needed. You can overwrite the download path by setting the `OPENPI_DATA_HOME` environment variable.
+## Getting started with this repo
 
+We provide accessible Jupyter notebooks and detailed documentations in the [`./getting_started`](./getting_started) folder. Utility scripts can be found in the [`./scripts`](./scripts) folder.
 
+## 1. Data Format & Loading
 
+- To load and process the data, we use [Huggingface LeRobot data](https://github.com/huggingface/lerobot), but with a more detailed modality and annotation schema (we call it "LeRobot compatible data schema").
+- An example of LeRobot dataset is stored here: `./demo_data/robot_sim.PickNPlace`. (with additional [`modality.json`](./demo_data/robot_sim.PickNPlace/meta/modality.json) file)
+- Detailed explanation of the dataset format is available in [`getting_started/LeRobot_compatible_data_schema.md`](getting_started/LeRobot_compatible_data_schema.md)
+- Once your data is organized in this format, you can load the data using `LeRobotSingleDataset` class.
 
-## Running Inference for a Pre-Trained Model
-
-Our pre-trained model checkpoints can be run with a few lines of code (here our $\pi_0$-FAST-DROID model):
 ```python
-from openpi.training import config
-from openpi.policies import policy_config
-from openpi.shared import download
+from gr00t.data.dataset import LeRobotSingleDataset
+from gr00t.data.embodiment_tags import EmbodimentTag
+from gr00t.data.dataset import ModalityConfig
+from gr00t.experiment.data_config import DATA_CONFIG_MAP
 
-config = config.get_config("pi0_fast_droid")
-checkpoint_dir = download.maybe_download("s3://openpi-assets/checkpoints/pi0_fast_droid")
+# get the data config
+data_config = DATA_CONFIG_MAP["gr1_arms_only"]
 
-# Create a trained policy.
-policy = policy_config.create_trained_policy(config, checkpoint_dir)
+# get the modality configs and transforms
+modality_config = data_config.modality_config()
+transforms = data_config.transform()
 
-# Run inference on a dummy example.
-example = {
-    "observation/exterior_image_1_left": ...,
-    "observation/wrist_image_left": ...,
-    ...
-    "prompt": "pick up the fork"
-}
-action_chunk = policy.infer(example)["actions"]
+# This is a LeRobotSingleDataset object that loads the data from the given dataset path.
+dataset = LeRobotSingleDataset(
+    dataset_path="demo_data/robot_sim.PickNPlace",
+    modality_configs=modality_config,
+    transforms=None,  # we can choose to not apply any transforms
+    embodiment_tag=EmbodimentTag.GR1, # the embodiment to use
+)
+
+# This is an example of how to access the data.
+dataset[5]
 ```
-You can also test this out in the [example notebook](examples/inference.ipynb).
 
-We provide detailed step-by-step examples for running inference of our pre-trained checkpoints on [DROID](examples/droid/README.md) and [ALOHA](examples/aloha_real/README.md) robots.
-
-**Remote Inference**: We provide [examples and code](docs/remote_inference.md) for running inference of our models **remotely**: the model can run on a different server and stream actions to the robot via a websocket connection. This makes it easy to use more powerful GPUs off-robot and keep robot and policy environments separate.
-
-**Test inference without a robot**: We provide a [script](examples/simple_client/README.md) for testing inference without a robot. This script will generate a random observation and run inference with the model. See [here](examples/simple_client/README.md) for more details.
+- [`getting_started/0_load_dataset.ipynb`](getting_started/0_load_dataset.ipynb) is an interactive tutorial on how to load the data and process it to interface with the GR00T N1 model.
+- [`scripts/load_dataset.py`](scripts/load_dataset.py) is an executable script with the same content as the notebook.
 
 
+## 2. Inference
 
+* The GR00T N1 model is hosted on [Huggingface](https://huggingface.co/nvidia/GR00T-N1-2B)
+* Example cross embodiment dataset is available at [demo_data/robot_sim.PickNPlace](./demo_data/robot_sim.PickNPlace)
 
+```python
+from gr00t.model.policy import Gr00tPolicy
+from gr00t.data.embodiment_tags import EmbodimentTag
 
-## Fine-Tuning Base Models on Your Own Data
+# 1. Load the modality config and transforms, or use above
+modality_config = ComposedModalityConfig(...)
+transforms = ComposedModalityTransform(...)
 
-We will fine-tune the $\pi_0$-FAST model on the [Libero dataset](https://libero-project.github.io/datasets) as a running example for how to fine-tune a base model on your own data. We will explain three steps:
-1. Convert your data to a LeRobot dataset (which we use for training)
-2. Defining training configs and running training
-3. Spinning up a policy server and running inference
+# 2. Load the dataset
+dataset = LeRobotSingleDataset(.....<Same as above>....)
 
-### 1. Convert your data to a LeRobot dataset
+# 3. Load pre-trained model
+policy = Gr00tPolicy(
+    model_path="nvidia/GR00T-N1-2B",
+    modality_config=modality_config,
+    modality_transform=transforms,
+    embodiment_tag=EmbodimentTag.GR1,
+    device="cuda"
+)
 
-We provide a minimal example script for converting Libero data to a LeRobot dataset in [`examples/libero/convert_libero_data_to_lerobot.py`](examples/libero/convert_libero_data_to_lerobot.py). You can easily modify it to convert your own data! You can download the raw Libero dataset from [here](https://huggingface.co/datasets/openvla/modified_libero_rlds), and run the script with:
+# 4. Run inference
+action_chunk = policy.get_action(dataset[0])
+```
+
+- [`getting_started/1_gr00t_inference.ipynb`](getting_started/1_gr00t_inference.ipynb) is an interactive Jupyter notebook tutorial to build an inference pipeline.
+
+User can also run the inference service using the provided script. The inference service can run in either server mode or client mode.
 
 ```bash
-uv run examples/libero/convert_libero_data_to_lerobot.py --data_dir /path/to/your/libero/data
+python scripts/inference_service.py --model_path nvidia/GR00T-N1-2B --server
 ```
 
-### 2. Defining training configs and running training
-
-To fine-tune a base model on your own data, you need to define configs for data processing and training. We provide example configs with detailed comments for Libero below, which you can modify for your own dataset:
-
-- [`LiberoInputs` and `LiberoOutputs`](src/openpi/policies/libero_policy.py): Defines the data mapping from the Libero environment to the model and vice versa. Will be used for both, training and inference.
-- [`LeRobotLiberoDataConfig`](src/openpi/training/config.py): Defines how to process raw Libero data from LeRobot dataset for training.
-- [`TrainConfig`](src/openpi/training/config.py): Defines fine-tuning hyperparameters, data config, and weight loader.
-
-We provide example fine-tuning configs for both, [π₀](src/openpi/training/config.py) and [π₀-FAST](src/openpi/training/config.py) on Libero data.
-
-Before we can run training, we need to compute the normalization statistics for the training data. Run the script below with the name of your training config:
-
+On a different terminal, run the client mode to send requests to the server.
 ```bash
-uv run scripts/compute_norm_stats.py --config-name pi0_fast_libero
+python scripts/inference_service.py  --client
 ```
 
-Now we can kick off training with the following command (the `--overwrite` flag is used to overwrite existing checkpoints if you rerun fine-tuning with the same config):
+## 3. Fine-Tuning
 
+User can run the finetuning script below to finetune the model with the example dataset. A tutorial is available in [`getting_started/2_finetuning.ipynb`](getting_started/2_finetuning.ipynb).
+
+Then run the finetuning script:
 ```bash
-XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 uv run scripts/train.py pi0_fast_libero --exp-name=my_experiment --overwrite
+# first run --help to see the available arguments
+python scripts/gr00t_finetune.py --help
+
+# then run the script
+python scripts/gr00t_finetune.py --dataset-path ./demo_data/robot_sim.PickNPlace --num-gpus 1
+
+# run using Lora Parameter Eifficient Fine-Tuning
+python scripts/gr00t_finetune.py  --dataset-path ./demo_data/robot_sim.PickNPlace --num-gpus 1 --lora_rank 64  --lora_alpha 128  --batch-size 32
 ```
 
-The command will log training progress to the console and save checkpoints to the `checkpoints` directory. You can also monitor training progress on the Weights & Biases dashboard. For maximally using the GPU memory, set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training -- this enables JAX to use up to 90% of the GPU memory (vs. the default of 75%).
+You can also download a sample dataset from our huggingface sim data release [here](https://huggingface.co/datasets/nvidia/PhysicalAI-Robotics-GR00T-X-Embodiment-Sim)
 
-### 3. Spinning up a policy server and running inference
+```
+huggingface-cli download  nvidia/PhysicalAI-Robotics-GR00T-X-Embodiment-Sim \
+  --repo-type dataset \
+  --include "gr1_arms_only.CanSort/**" \
+  --local-dir $HOME/gr00t_dataset
+```
 
-Once training is complete, we can run inference by spinning up a policy server and then querying it from a Libero evaluation script. Launching a model server is easy (we use the checkpoint for iteration 20,000 for this example, modify as needed):
+The recommended finetuning configurations is to boost your batch size to the max, and train for 20k steps.
 
+*Hardware Performance Considerations*
+- **Finetuning Performance**: We used 1 H100 node or L40 node for optimal finetuning. Other hardware configurations (e.g. A6000, RTX 4090) will also work but may take longer to converge. The exact batch size is dependent on the hardware, and on which component of the model is being tuned.
+- **Inference Performance**: For real-time inference, most modern GPUs perform similarly when processing a single sample. Our benchmarks show minimal difference between L40 and RTX 4090 for inference speed.
+
+For new embodiment finetuning, checkout our notebook in [`getting_started/3_new_embodiment_finetuning.ipynb`](getting_started/3_new_embodiment_finetuning.ipynb).
+
+## 4. Evaluation
+
+To conduct an offline evaluation of the model, we provide a script that evaluates the model on a dataset, and plots it out.
+
+Run the newly trained model
 ```bash
-uv run scripts/serve_policy.py policy:checkpoint --policy.config=pi0_fast_libero --policy.dir=checkpoints/pi0_fast_libero/my_experiment/20000
+python scripts/inference_service.py --server \
+    --model_path <MODEL_PATH> \
+    --embodiment_tag new_embodiment
 ```
 
-This will spin up a server that listens on port 8000 and waits for observations to be sent to it. We can then run the Libero evaluation script to query the server. For instructions how to install Libero and run the evaluation script, see the [Libero README](examples/libero/README.md).
+Run the offline evaluation script
+```bash
+python scripts/eval_policy.py --plot \
+    --dataset_path <DATASET_PATH> \
+    --embodiment_tag new_embodiment
+```
+
+You will then see a plot of Ground Truth vs Predicted actions, along with unnormed MSE of the actions. This would give you an indication if the policy is performing well on the dataset.
 
 
-### More Examples
+# FAQ
 
-We provide more examples for how to fine-tune and run inference with our models on the ALOHA platform in the following READMEs:
-- [ALOHA Simulator](examples/aloha_sim)
-- [ALOHA Real](examples/aloha_real)
+*Does it work on CUDA ARM Linux?*
+- Yes, visit [jetson-containers](https://github.com/dusty-nv/jetson-containers/tree/master/packages/robots/Isaac-GR00T). 
+
+*I have my own data, what should I do next for finetuning?*
+- This repo assumes that your data is already organized according to the LeRobot format. 
 
 
+*What is Modality Config? Embodiment Tag? and Transform Config?*
+- Embodiment Tag: Defines the robot embodiment used, non-pretrained embodiment tags are all considered as new embodiment tags.
+- Modality Config: Defines the modalities used in the dataset (e.g. video, state, action)
+- Transform Config: Defines the Data Transforms applied to the data during dataloading.
+- For more details, see [`getting_started/4_deeper_understanding.md`](getting_started/4_deeper_understanding.md)
 
-## Troubleshooting
+*What is the inference speed for Gr00tPolicy?*
 
-We will collect common issues and their solutions here. If you encounter an issue, please check here first. If you can't find a solution, please file an issue on the repo (see [here](CONTRIBUTING.md) for guidelines).
+Below are benchmark results based on a single L40 GPU. Performance is approximately the same on consumer GPUs like RTX 4090 for inference (single sample processing):
 
-| Issue                                     | Resolution                                                                                                                                                                                   |
-| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `uv sync` fails with dependency conflicts | Try removing the virtual environment directory (`rm -rf .venv`) and running `uv sync` again. If issues persist, check that you have the latest version of `uv` installed (`uv self update`). |
-| Training runs out of GPU memory           | Make sure you set `XLA_PYTHON_CLIENT_MEM_FRACTION=0.9` before running training to allow JAX to use more GPU memory. You can also try reducing the batch size in your training config.        |
-| Policy server connection errors           | Check that the server is running and listening on the expected port. Verify network connectivity and firewall settings between client and server.                                            |
-| Missing norm stats error when training    | Run `scripts/compute_norm_stats.py` with your config name before starting training.                                                                                                          |
-| Dataset download fails                    | Check your internet connection. If using `local_files_only=True`, verify the dataset exists locally. For HuggingFace datasets, ensure you're logged in (`huggingface-cli login`).            |
-| CUDA/GPU errors                           | Verify NVIDIA drivers and CUDA toolkit are installed correctly. For Docker, ensure nvidia-container-toolkit is installed. Check GPU compatibility.                                           |
-| Import errors when running examples       | Make sure you've installed all dependencies with `uv sync` and activated the virtual environment. Some examples may have additional requirements listed in their READMEs.                    |
-| Action dimensions mismatch                | Verify your data processing transforms match the expected input/output dimensions of your robot. Check the action space definitions in your policy classes.                                  |
+| Module | Inference Speed |
+|----------|------------------|
+| VLM Backbone | 22.92 ms |
+| Action Head with 4 diffusion steps | 4 x 9.90ms = 39.61 ms |
+| Full Model | 62.53 ms |
 
+We noticed that 4 denoising steps are sufficient during inference.
+
+# Contributing
+
+For more details, see [CONTRIBUTING.md](CONTRIBUTING.md)
+
+
+## License 
+
+```
+# SPDX-FileCopyrightText: Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+# http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+```
