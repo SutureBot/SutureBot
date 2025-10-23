@@ -1,262 +1,151 @@
-# SutureBot: High-Level Policy and ACT Training
+# SutureBot
 
-A comprehensive framework for training high-level policies and language-conditioned Action Chunking with Transformers (ACT) for autonomous surgical suturing.
+SutureBot extends OpenVLA-OFT to perform surgical suturing tasks using the da Vinci Surgical System. This extension includes several important modifications:
 
-## 📋 Overview
+### Key Modifications
 
-This repository provides tools for training both low-level and high-level policies for the SutureBot system, enabling autonomous surgical suturing through imitation learning and language conditioning.
+1. **Configuration System**:
+   - Added a comprehensive config file (`vla-scripts/config.py`) with predefined configurations for different training scenarios
+   - Easily toggle between training configurations using the `--config_name` parameter
+   - Configurations include parameters for targeting strategies, learning rates, image inputs, and more
 
+2. **Targeting Methods**:
+   - Implemented multiple targeting strategies for precise suturing:
+     - `dot`: Draws blue/green circles directly on the image to highlight entry/exit points
+     - `mask`: Creates a separate mask image with highlighted entry/exit points
+     - `heatmap`: Generates a color gradient visualization between entry and exit points
+     - `none`: No targeting visualization (default)
 
-## 📚 Table of Contents
+3. **DVRK Dataset Integration**:
+   - Custom `EpisodicDatasetDvrkGeneric` class for handling da Vinci surgical robot data
+   - Support for loading multi-view imagery (endoscope + wrist cameras)
+   - Automatically handles suturing-specific data with entry/exit point annotations
 
-- [Quick Start](#-quick-start)
-- [Training Pipeline](#-training-pipeline)
-- [Low-Level Policy Training](#-low-level-policy-training)
-- [High-Level Policy Training](#-high-level-policy-training)
-- [Notes](#-notes)
-- [Contributing](#-contributing)
+### Setup and Training
 
-## 🚀 Quick Start
+1. **Initial Setup**:
+   - Follow the base OpenVLA setup instructions in [SETUP.md](SETUP.md)
 
-### Prerequisites
-- Python 3.8.10
-- CUDA-compatible GPU (recommended: RTX 4090 with 21GB+ memory)
-- Ubuntu/Linux environment
+2. **Preprocess Suturing Data**:
+    - Place the [process_data.py](./process_data.py) file in the directory containing your suturing data. Running this script will result in a new directory called `processed_suturing_data_zipped`. This is the directory where you should point the dataloaders to.
 
-### Installation
+3. **Computing Normalization Statistics**:
+   - Before training, calculate action normalization statistics by running:
+     ```
+     python prismatic/vla/datasets/dvrk_dataset.py
+     ```
+   - This will generate statistics for proper action normalization
+   - Copy the resulting stats into the `assets` directory (follow output instructions)
 
-1. **Clone the repository**
+4. **Configuring Training**:
+   - Modify configurations in `vla-scripts/config.py` based on your GPU resources
+   - Adjust learning rate, batch size, and targeting strategy as needed
+   - Select an appropriate predefined configuration or create a new one
 
+5. **Starting Training**:
+   - Launch training using the following command:
+     ```
+     torchrun --standalone --nnodes 1 --nproc-per-node 8 vla-scripts/finetune.py --config_name suturing_final_datasets_lr_5e5_heatmap
+     ```
+   - Adjust `--nproc-per-node` based on available GPUs
+   - Replace `suturing_final_datasets_lr_5e5_heatmap` with your chosen configuration
 
-2. **Set up Python environment**
-   ```bash
-   conda create -n suturebot python=3.8.10
-   conda activate suturebot
-   pip install -r requirements.txt
-   ```
+**Note**: The dataset requires computing normalization statistics before training. This ensures proper scaling of action values for optimal learning.
 
-3. **Optional: Audio processing setup**
-   ```bash
-   # For Whisper integration
-   sudo apt update && sudo apt install ffmpeg
-   
-   # For audio recording capabilities
-   sudo apt install portaudio19-dev python3-pyaudio
-   ```
+# Fine-Tuning Vision-Language-Action Models: Optimizing Speed and Success
 
-### Environment Configuration
+**Project website: https://openvla-oft.github.io/**
 
-Add these environment variables to your `~/.bashrc`:
+**Paper: https://arxiv.org/abs/2502.19645**
 
-```bash
-export PATH_TO_SUTUREBOT=/path/to/your/srth/directory
-export PATH_TO_DATASET=/path/to/your/dataset/folders
-export YOUR_CKPT_PATH="$PATH_TO_SUTUREBOT/model_ckpts"
+**Summary video: https://youtu.be/T3Zkkr_NTSA**
+
+## System Requirements
+
+Inference:
+* 1 GPU with ~16 GB VRAM for LIBERO sim benchmark tasks
+* 1 GPU with ~18 GB VRAM for ALOHA robot tasks
+
+Training:
+* Between 1-8 GPUs with 27-80 GB, depending on the desired training setup (with default bfloat16 data type). See [this FAQ on our project website](https://openvla-oft.github.io/#train-compute) for details.
+
+## Quick Start
+
+First, set up a conda environment (see instructions in [SETUP.md](SETUP.md)).
+
+Then, run the Python script below to download a pretrained OpenVLA-OFT checkpoint and run inference to generate an action chunk:
+
+```python
+import pickle
+from experiments.robot.libero.run_libero_eval import GenerateConfig
+from experiments.robot.openvla_utils import get_action_head, get_processor, get_proprio_projector, get_vla, get_vla_action
+from prismatic.vla.constants import NUM_ACTIONS_CHUNK, PROPRIO_DIM
+
+# Instantiate config (see class GenerateConfig in experiments/robot/libero/run_libero_eval.py for definitions)
+cfg = GenerateConfig(
+    pretrained_checkpoint = "moojink/openvla-7b-oft-finetuned-libero-spatial",
+    use_l1_regression = True,
+    use_diffusion = False,
+    use_film = False,
+    num_images_in_input = 2,
+    use_proprio = True,
+    load_in_8bit = False,
+    load_in_4bit = False,
+    center_crop = True,
+    num_open_loop_steps = NUM_ACTIONS_CHUNK,
+    unnorm_key = "libero_spatial_no_noops",
+)
+
+# Load OpenVLA-OFT policy and inputs processor
+vla = get_vla(cfg)
+processor = get_processor(cfg)
+
+# Load MLP action head to generate continuous actions (via L1 regression)
+action_head = get_action_head(cfg, llm_dim=vla.llm_dim)
+
+# Load proprio projector to map proprio to language embedding space
+proprio_projector = get_proprio_projector(cfg, llm_dim=vla.llm_dim, proprio_dim=PROPRIO_DIM)
+
+# Load sample observation:
+#   observation (dict): {
+#     "full_image": primary third-person image,
+#     "wrist_image": wrist-mounted camera image,
+#     "state": robot proprioceptive state,
+#     "task_description": task description,
+#   }
+with open("experiments/robot/libero/sample_libero_spatial_observation.pkl", "rb") as file:
+    observation = pickle.load(file)
+
+# Generate robot action chunk (sequence of future actions)
+actions = get_vla_action(cfg, vla, processor, observation, observation["task_description"], action_head, proprio_projector)
+print("Generated action chunk:")
+for act in actions:
+    print(act)
 ```
 
-Then reload your shell:
-```bash
-source ~/.bashrc
-```
+## Installation
 
-## 🎯 Training Pipeline
+See [SETUP.md](SETUP.md) for instructions on setting up the conda environment.
 
-### Project Structure
+## Training and Evaluation
 
-```
-├── src/
-│   ├── act/                             # Low-level policy implementation
-│   │   ├── dvrk_scripts/
-│   │   │   └── constants_dvrk.py        # Task configuration settings
-│   │   ├── generic_dataset.py           # Dataset handling
-│   │   ├── auto_training_suturing.py    # Training orchestration
-│   │   ├── imitate_episodes.py          # Core training logic
-│   │   └── img_aug.py                   # Image augmentation utilities
-│   └── instructor/                      # High-level policy implementation
-├── script/                              # Utility scripts
-│   ├── calculate_std_mean.py            # Dataset normalization statistics
-│   ├── suture_point_labeling.py         # Annotation tools
-│   └── encode_instruction.py            # Text embedding generation
-```
+See [LIBERO.md](LIBERO.md) for fine-tuning/evaluating on LIBERO simulation benchmark task suites.
 
-## 🔧 Low-Level Policy Training
+See [ALOHA.md](ALOHA.md) for fine-tuning/evaluating on real-world ALOHA robot tasks.
 
-### Dataset Structure
+## Support
 
-Organize your training data according to this hierarchy:
+If you run into any issues, please open a new GitHub issue. If you do not receive a response within 2 business days, please email Moo Jin Kim (moojink@cs.stanford.edu) to bring the issue to his attention.
 
-```
-$PATH_TO_DATASET/
-├── [DATASET_NAME]/                      # Dataset root directory
-│   ├── tissue_1/                        # Tissue sample 1
-│   │   └── 1_[task_name]/               # Task directory
-│   │       └── [episode_timestamp]/     # Episode (timestamped)
-│   │           ├── left_img_dir/        # Left endoscope images
-│   │           │   └── frame000000_left.jpg
-│   │           ├── right_img_dir/       # Right endoscope images
-│   │           │   └── frame000000_right.jpg
-│   │           ├── endo_psm1/           # Right wrist camera
-│   │           │   └── frame000000_psm1.jpg
-│   │           ├── endo_psm2/           # Left wrist camera
-│   │           │   └── frame000000_psm2.jpg
-│   │           └── ee_csv.csv           # Kinematics data
-│   └── tissue_2/                        # Additional tissue samples
-│       └── ...                          # Same structure as above
-```
+## Citation
 
-### Training Steps
+If you use our code in your work, please cite [our paper](https://arxiv.org/abs/2502.19645):
 
-Follow these steps to train your low-level policy:
-
-#### 1. Generate Text Embeddings
-```bash
-python encode_instruction.py \
-    --dataset_dir $PATH_TO_DATASET/[DATASET_NAME] \
-    --encoder distilbert \
-    --from_count
-```
-This creates `candidate_embeddings_distilbert.json` with task name and direction correction embeddings.
-
-#### 2. Calculate Dataset Statistics
-```bash
-python script/calculate_std_mean.py
-```
-> **Note:** Configure tissue IDs and data directory in the script before running. Results are saved to `script/chole/std_mean.txt`.
-
-#### 3. Configure Training Parameters
-
-Edit `src/act/dvrk_scripts/constants_dvrk.py` with your task configuration:
-
-| Parameter              | Description                  | Example Values                                   |
-| ---------------------- | ---------------------------- | ------------------------------------------------ |
-| `dataset_dir`          | Path to your dataset         | `$PATH_TO_DATASET/my_dataset`                    |
-| `num_episodes`         | Total episodes (from step 2) | `150`                                            |
-| `tissue_samples_ids`   | Tissue IDs for training      | `[1, 2, 3]`                                      |
-| `camera_names`         | Cameras to use               | `["left", "right", "left_wrist", "right_wrist"]` |
-| `action_mode`          | Action representation        | `"hybrid"` (recommended)                         |
-| `norm_scheme`          | Normalization method         | `"std"` (recommended)                            |
-| `goal_condition_style` | goal condition mode ("dot", "map", or "mask") | `"dot"`                                          |
-
-#### 4. Set Up Training Script
-
-Configure `auto_training_suturing.py` with these key parameters:
-
-| Parameter          | Description         | Recommended Value         |
-| ------------------ | ------------------- | ------------------------- |
-| `task_name`        | Task config name    | From constants_dvrk.py    |
-| `policy_class`     | Policy type         | `"ACT"`                   |
-| `batch_size`       | Training batch size | `16` (requires ~21GB GPU) |
-| `num_epochs`       | Training epochs     | `1000`                    |
-| `language_encoder` | Text encoder        | `"distilbert"`            |
-| `image_encoder`    | Vision backbone     | `"efficientnet_b3film"`   |
-| `policy_level`     | Policy type         | `"low"`                   |
-
-#### 5. Start Training
-```bash
-python auto_training_suturing.py
-```
-
-> **Tip:** The training script automatically handles interruptions and resumes from the last checkpoint.
-
-
-## 🧠 High-Level Policy Training
-### Data Preparation
-
-1. **Configure Dataset Path**
-   - Set `DATA_DIR` in `src/instructor/constants_daVinci.py`
-   - Define camera folder names and validation/test tissue splits
-   - Labels are automatically extracted from directory names
-
-2. **Dataset Statistics**
-   ```bash
-   python script/chole/dataset_rgb_mean_std.py
-   ```
-   > **Alternative:** Use ImageNet statistics if dataset-specific stats aren't available.
-
-### Data Quality Control
-- Check if all recordings look good:
-    - Create a video with all demonstrations concatenated for one tissue and check if all demonstrations look good and are in the correct task directory script/chole/concatenate_all_tissue_demos.py (sometimes it happens that a demonstration is saved in the previous task folder (or vice versa) 
-    - Specifically check that the demonstrations are complete. If the demonstrations are incomplete (started to late or ended to early), then concatenating the task recordings is erroneous
-- If a task recording started too early or is too long, you can add a “indices_curated.json” in the demonstration directory with the keys “start” and/or “end” giving them the frame index of the curated start/end
-
-### Key Components
-
-| File                         | Purpose                             |
-| ---------------------------- | ----------------------------------- |
-| `model_daVinci.py`           | Temporal models (Transformer, etc.) |
-| `backbone_models_daVinci.py` | Vision backbones (ResNet, SwinT)    |
-| `dataset_daVinci.py`         | Dataset loading and augmentation    |
-| `train_daVinci.py`           | Training orchestration              |
-| `instructor_pipeline.py`     | Inference pipeline                  |
-
-### Training Command
-```
-python train_daVinci.py \
-    --dataset_names [dataset_name]\
-    --ckpt_dir ./model_ckpts/hl/suturing_hl_3\
-    --gpu 0 \
-    --recovery_probability 0.6 \
-    --batch_size 16 \
-    --num_epochs 2000 \
-    --lr 4e-4 \
-    --min_lr 1e-5 \
-    --lr_cycle 25 \
-    --warmup_epochs 5 \
-    --weight_decay 0.05 \
-    --validation_interval 10 \
-    --prediction_offset 15 \
-    --history_len 4 \
-    --save_ckpt_interval 5 \
-    --history_step_size 30 \
-    --one_hot_flag \
-    --early_stopping_interval 300 \
-    --seed 5 \
-    --plot_val_images_flag \
-    --max_num_images 5 \
-    --cameras_to_use left_img_dir \
-    --backbone_model swin-t \
-    --model_init_weights imagenet \
-    --image_dim 224 224 \
-    --freeze_backbone_until none \
-    --multitask_loss_weight 0.6 \
-    --uniform_sampling_flag \
-    --extra_repeated_phase_last_frame_sampling_flag \
-    --extra_repeated_phase_last_frame_sampling_probability 0.15 \
-    --add_center_crop_view_flag \
-    --global_pool_image_features_flag \
-    --dataset_mean_std_file_names "dataset_mean_std_camera_type='left_img_dir'_image_step_size=1.json" \
-    --val_split_number 0 \
-    --use_complexer_multitask_mlp_head_flag \
-    --selected_multitasks dominant_moving_direction 
-```
-
-
-## 📝 Notes
-
-- **Experimental Features:** The codebase contains experimental features that can be removed for simplification
-- **Deprecated Files:** 
-  - `future_frame_predictor_model.py`
-  - `hl_correction_publisher_ui_w_whisper.py` 
-  - `temporal_models.py` (contains only TCN, not the final Transformer architecture)
-
-## 🤝 Contributing
-
-When contributing to this project, please ensure:
-- Code follows existing style conventions
-- New features are documented
-- Training configurations are tested before submission
-
-## 📞 Support
-
-For questions or issues, please contact: **jchen396@jh.edu**
-
-## 📄 Citation
-```
-@misc{suturebot2025,
-title       = {SutureBot: A Precision Framework and Benchmark for Autonomous End-to-End Suturing},
-author      = {Jesse Haworth, Juo-Tung Chen, Nigel Nelson, Ji Woong Kim, Masoud Moghani, Chelsea Finn, Axel Krieger},
-year        = {2025},
-note        = {Under review at NeurIPS 2025 Datasets and Benchmarks Track},
-howpublished = {\url{https://huggingface.co/datasets/jchen396/suturebot}}
+```bibtex
+@article{kim2025fine,
+  title={Fine-Tuning Vision-Language-Action Models: Optimizing Speed and Success},
+  author={Kim, Moo Jin and Finn, Chelsea and Liang, Percy},
+  journal={arXiv preprint arXiv:2502.19645},
+  year={2025}
 }
 ```
